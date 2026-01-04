@@ -1,34 +1,35 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import "../src/InsolvencyHandler.sol";
+import "../src/MockVault.sol";
 
 /// @title InsolvencyPoC
-/// @notice Proof of Concept demonstrating explicit bad debt realization
-/// @dev This contract is NOT production code. It exists purely for audit demonstration.
+/// @notice Demonstrates explicit bad debt realization during insolvency
+/// @dev PoC-only contract used for audit validation
 contract InsolvencyPoC {
-    InsolvencyHandler public handler;
+    MockVault public vault;
 
     address public constant USER = address(0xBEEF);
     address public constant LIQUIDATOR = address(0xCAFE);
 
-    constructor(InsolvencyHandler _handler) {
-        handler = _handler;
+    constructor() {
+        vault = new MockVault();
+
+        // Authorize liquidator
+        vault.setAuthorizedLiquidator(LIQUIDATOR, true);
+
+        // Initial protocol state
+        vault.setTotalAssets(1_000 ether);
+
+        // User is underwater:
+        // Debt = 120 ether
+        // Collateral = 100 ether
+        vault.setUserState(USER, 120 ether, 100 ether);
     }
 
-    /// @notice Simulates an underwater account and triggers insolvency
+    /// @notice Executes insolvency as an authorized liquidator
     function runPoC() external {
-        // Authorize liquidator
-        handler.setAuthorizedLiquidator(LIQUIDATOR, true);
-
-        // Set user as underwater
-        handler.setUserState({
-            user: USER,
-            principal: 120 ether,
-            collateralAssets: 100 ether
-        });
-
-        // Trigger insolvency
-        handler.processInsolvency(USER, 120 ether);
+        // Simulate liquidation authority
+        vault.processInsolvency(USER, 120 ether);
     }
 }
