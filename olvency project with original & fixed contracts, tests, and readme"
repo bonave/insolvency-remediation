@@ -1,0 +1,12 @@
+user.name=bonave
+user.email=bonaventurejunior@gmail.com
+core.repositoryformatversion=0
+core.filemode=true
+core.bare=false
+core.logallrefupdates=true
+submodule.lib/forge-std.url=https://github.com/foundry-rs/forge-std
+submodule.lib/forge-std.active=true
+submodule.lib/openzeppelin-contracts.url=https://github.com/OpenZeppelin/openzeppelin-contracts
+submodule.lib/openzeppelin-contracts.active=true
+remote.origin.url=https://github.com/YOUR_USERNAME/insolvency-remediation.git
+remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*
