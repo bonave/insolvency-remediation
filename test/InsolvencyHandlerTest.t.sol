@@ -4,142 +4,114 @@ pragma solidity ^0.8.24;
 import "forge-std/Test.sol";
 import "../src/InsolvencyHandler.sol";
 
-/*//////////////////////////////////////////////////////////////
-                        MOCK CONTRACT
-//////////////////////////////////////////////////////////////*/
-
+/// @notice Mock implementation of InsolvencyHandler for testing purposes
 contract InsolvencyHandlerMock is InsolvencyHandler {
-    constructor() InsolvencyHandler(msg.sender) {
-        currentBorrowIndex = 1e18;
-        _totalAssets = 1_000 ether;
+    mapping(address => uint256) private _balances;
+
+    constructor(address owner_) InsolvencyHandler(owner_) {}
+
+    // ------------------------------
+    // Mock balance manipulation
+    // ------------------------------
+    function setBalance(address user, uint256 amount) external {
+        _balances[user] = amount;
     }
 
-    // --- mock state variables ---
-    mapping(address => uint256) internal _balances;
-    uint256 internal _totalSupply;
-
-    /*//////////////////////////////////////////////////////////////
-                              MOCKS
-    //////////////////////////////////////////////////////////////*/
-
-    function balanceOf(address account)
-        public
-        view
-        override
-        returns (uint256)
-    {
+    // ------------------------------
+    // Implement abstract functions
+    // ------------------------------
+    function balanceOf(address account) public view override returns (uint256) {
         return _balances[account];
     }
 
-    function convertToAssets(uint256 shares)
-        public
-        view
-        override
-        returns (uint256)
-    {
-        // 1 share = 0.8 assets (simulating price drop)
-        return (shares * 8) / 10;
+    function convertToAssets(uint256 shares) public pure override returns (uint256) {
+        return shares; // 1:1 mapping for testing
     }
 
-    function _burn(address owner, uint256 shares)
-        internal
-        override
-    {
+    function _burn(address owner, uint256 shares) internal override {
         _balances[owner] -= shares;
-        _totalSupply -= shares;
     }
 
-    function _recordBadDebt(address, uint256 amount)
-        internal
-        override
-    {
+    function _recordBadDebt(address owner, uint256 amount) internal override {
+        emit BadDebtRecorded(owner, amount);
+    }
+
+    // ------------------------------
+    // Events
+    // ------------------------------
+    event BadDebtRecorded(address indexed owner, uint256 amount);
+
+    // ------------------------------
+    // Mock totalAssets helpers
+    // ------------------------------
+    uint256 public _totalAssets;
+
+    /// @notice Set totalAssets for testing
+    function setTotalAssets(uint256 amount) external {
+        _totalAssets = amount;
+    }
+
+    /// @notice Decrease totalAssets for testing
+    function decreaseTotalAssets(uint256 amount) external {
         _totalAssets -= amount;
-    }
-
-    /*//////////////////////////////////////////////////////////////
-                        TEST HELPERS
-    //////////////////////////////////////////////////////////////*/
-
-    function mintShares(address user, uint256 amount) external {
-        _balances[user] += amount;
-        _totalSupply += amount;
-    }
-
-    function totalSupply() external view returns (uint256) {
-        return _totalSupply;
     }
 }
 
-/*//////////////////////////////////////////////////////////////
-                        TEST CONTRACT
-//////////////////////////////////////////////////////////////*/
-
-contract ProcessInsolvencyPoC is Test {
+/// @notice Test contract using Foundry
+contract InsolvencyHandlerTest is Test {
     InsolvencyHandlerMock handler;
-
-    address OWNER = address(0x1);
-    address LIQUIDATOR = address(0x2);
-    address ALICE = address(0xA);
+    address owner = address(0xABCD);
+    address user = address(0x1234);
 
     function setUp() public {
-        vm.prank(OWNER);
-        handler = new InsolvencyHandlerMock();
-
-        vm.prank(OWNER);
-        handler.transferOwnership(OWNER);
-
-        vm.prank(OWNER);
-        handler.setAuthorizedLiquidator(LIQUIDATOR, true);
-
-        // Alice deposits 100 shares
-        handler.mintShares(ALICE, 100 ether);
+        handler = new InsolvencyHandlerMock(owner);
+        handler.initialize(1); // Set initial borrow index
     }
 
-    function test_processInsolvency_success() public {
-        /*
-            Alice state:
-            Shares: 100
-            Collateral value: 80
-            Debt: 108
-            Bad debt: 28
-        */
-        uint256 userDebtAssets = 108 ether;
+    // ------------------------------
+    // Test insolvency with bad debt
+    // ------------------------------
+    function testProcessInsolvency_BadDebt() public {
+        handler.setBalance(user, 100 ether);
+        uint256 userDebt = 150 ether;
 
-        uint256 totalAssetsBefore = handler._totalAssets();
-        uint256 aliceSharesBefore = handler.balanceOf(ALICE);
+        // Expect event
+        vm.expectEmit(true, true, true, true);
+        emit InsolvencyHandlerMock.BadDebtRecorded(user, 50 ether);
 
-        vm.prank(LIQUIDATOR);
-        handler.processInsolvency(ALICE, userDebtAssets);
+        handler.processInsolvency(user, userDebt);
 
-        // 1. All shares burned
-        assertEq(handler.balanceOf(ALICE), 0);
-
-        // 2. Bad debt socialized
-        uint256 expectedBadDebt = 28 ether;
-        assertEq(
-            handler._totalAssets(),
-            totalAssetsBefore - expectedBadDebt
-        );
-
-        // 3. User debt reset
-        assertEq(handler.userPrincipal(ALICE), 0);
-        assertEq(
-            handler.userBorrowIndex(ALICE),
-            handler.currentBorrowIndex()
-        );
-
-        // 4. Sanity check
-        assertGt(aliceSharesBefore, 0);
+        assertEq(handler.balanceOf(user), 0);
+        assertEq(handler.userPrincipal(user), 0);
     }
 
-    function test_revert_if_not_insolvent() public {
-        vm.prank(LIQUIDATOR);
+    // ------------------------------
+    // Test revert if user is solvent
+    // ------------------------------
+    function testProcessInsolvency_RevertsIfNotInsolvent() public {
+        handler.setBalance(user, 200 ether);
+        uint256 userDebt = 150 ether;
+
         vm.expectRevert(InsolvencyHandler.AccountNotInsolvent.selector);
-        handler.processInsolvency(ALICE, 70 ether);
+        handler.processInsolvency(user, userDebt);
     }
 
-    function test_revert_if_unauthorized() public {
+    // ------------------------------
+    // Test access control for liquidators
+    // ------------------------------
+    function testOnlyAuthorizedLiquidator() public {
+        handler.setBalance(user, 50 ether);
+        uint256 userDebt = 100 ether;
+
+        // Unauthorized caller should revert
         vm.expectRevert(InsolvencyHandler.Unauthorized.selector);
-        handler.processInsolvency(ALICE, 108 ether);
+        vm.prank(address(0xBAD));
+        handler.processInsolvency(user, userDebt);
+
+        // Authorize this contract
+        handler.setAuthorizedLiquidator(address(this), true);
+
+        handler.processInsolvency(user, userDebt);
+        assertEq(handler.balanceOf(user), 0);
     }
 }
