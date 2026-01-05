@@ -2,106 +2,132 @@
 pragma solidity ^0.8.24;
 
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import "@openzeppelin/contracts/access/Ownable.sol";
+import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 
+/// @title InsolvencyHandler
+/// @notice Handles explicit insolvency resolution and bad debt realization
+/// @dev Abstract by design – protocol integrations must implement hooks
 abstract contract InsolvencyHandler is ReentrancyGuard, Ownable {
-    bool public initialized;
+    /*//////////////////////////////////////////////////////////////
+                                EVENTS
+    //////////////////////////////////////////////////////////////*/
 
-    constructor(address initialOwner) Ownable(initialOwner) {}
-
-    function initialize(uint256 initialBorrowIndex) external onlyOwner {
-        require(!initialized, "Already initialized");
-        require(initialBorrowIndex != 0, "Invalid borrow index");
-
-        currentBorrowIndex = initialBorrowIndex;
-        initialized = true;
-    }
-
-    // --- Events ---
     event InsolvencyPenaltyApplied(
         address indexed account,
-        uint256 debtAssets,
-        uint256 seizedCollateral,
+        uint256 totalDebtAssets,
+        uint256 seizedCollateralAssets,
         uint256 burnedShares
     );
 
-    // --- State variables ---
+    /*//////////////////////////////////////////////////////////////
+                                STORAGE
+    //////////////////////////////////////////////////////////////*/
+
     mapping(address => uint256) public userPrincipal;
     mapping(address => uint256) public userBorrowIndex;
 
+    mapping(address => bool) public isAuthorizedLiquidator;
+
     uint256 public totalDebt;
     uint256 public currentBorrowIndex;
-    uint256 public totalAssets;
 
-    // --- Placeholder functions for integration ---
-    function balanceOf(address account) public view virtual returns (uint256);
-    function convertToAssets(uint256 shares) public view virtual returns (uint256);
-    function _burn(address account, uint256 shares) internal virtual;
-    function _recordBadDebt(address account, uint256 amount) internal virtual;
+    /*//////////////////////////////////////////////////////////////
+                                ERRORS
+    //////////////////////////////////////////////////////////////*/
 
-    // --- Errors ---
     error AccountNotInsolvent();
     error Unauthorized();
 
-    // --- Access Control ---
-    mapping(address => bool) public isAuthorizedLiquidator;
+    /*//////////////////////////////////////////////////////////////
+                              MODIFIERS
+    //////////////////////////////////////////////////////////////*/
 
     modifier onlyAuthorized() {
-        if (!isAuthorizedLiquidator[msg.sender] && msg.sender != owner()) {
+        if (msg.sender != owner() && !isAuthorizedLiquidator[msg.sender]) {
             revert Unauthorized();
         }
         _;
     }
 
-    function setAuthorizedLiquidator(address liquidator, bool status)
-        external
-        onlyOwner
-    {
-        isAuthorizedLiquidator[liquidator] = status;
+    /*//////////////////////////////////////////////////////////////
+                          CONSTRUCTOR / ADMIN
+    //////////////////////////////////////////////////////////////*/
+
+    constructor(address initialOwner) Ownable(initialOwner) {}
+
+    function setAuthorizedLiquidator(
+        address liquidator,
+        bool authorized
+    ) external onlyOwner {
+        isAuthorizedLiquidator[liquidator] = authorized;
     }
 
-    /**
-     * @notice Processes an insolvent account by seizing remaining collateral
-     *         and explicitly recording unrecoverable bad debt.
-     */
+    /*//////////////////////////////////////////////////////////////
+                        REQUIRED INTEGRATION HOOKS
+    //////////////////////////////////////////////////////////////*/
+
+    /// @notice Returns share balance used as collateral
+    function balanceOf(address account)
+        public
+        view
+        virtual
+        returns (uint256);
+
+    /// @notice Converts shares into asset value
+    function convertToAssets(uint256 shares)
+        public
+        view
+        virtual
+        returns (uint256);
+
+    /// @notice Burns collateral shares
+    function _burn(address account, uint256 shares)
+        internal
+        virtual;
+
+    /// @notice Records unrecoverable protocol bad debt
+    function _recordBadDebt(address account, uint256 amount)
+        internal
+        virtual;
+
+    /*//////////////////////////////////////////////////////////////
+                        INSOLVENCY RESOLUTION
+    //////////////////////////////////////////////////////////////*/
+
+    /// @notice Seizes remaining collateral and explicitly realizes bad debt
+    /// @dev Prevents silent debt forgiveness by forcing accounting
     function processInsolvency(
         address account,
         uint256 userDebtAssets
     ) external nonReentrant onlyAuthorized {
-        uint256 userShares = balanceOf(account);
+        uint256 shares = balanceOf(account);
 
-        uint256 userCollateralAssets = 0;
-        if (userShares > 0) {
-            userCollateralAssets = convertToAssets(userShares);
-        }
+        uint256 collateralAssets =
+            shares == 0 ? 0 : convertToAssets(shares);
 
-        // 1. Validate insolvency
-        if (userCollateralAssets >= userDebtAssets) {
+        // Insolvency check
+        if (collateralAssets >= userDebtAssets) {
             revert AccountNotInsolvent();
         }
 
-        // 2. Seize remaining collateral
-        if (userShares > 0) {
-            _burn(account, userShares);
+        // Burn remaining collateral
+        if (shares > 0) {
+            _burn(account, shares);
         }
 
-        // 3. Calculate bad debt
-        uint256 badDebt = userDebtAssets - userCollateralAssets;
-
-        // 4. Record bad debt
+        // Explicit bad debt realization
+        uint256 badDebt = userDebtAssets - collateralAssets;
         _recordBadDebt(account, badDebt);
 
-        // 5. Reset user debt state
+        // Reset borrower state
         userPrincipal[account] = 0;
         userBorrowIndex[account] = currentBorrowIndex;
 
-        // 6. Emit event
         emit InsolvencyPenaltyApplied(
             account,
             userDebtAssets,
-            userCollateralAssets,
-            userShares
+            collateralAssets,
+            shares
         );
     }
 }
-
